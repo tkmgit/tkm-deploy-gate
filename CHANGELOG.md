@@ -3,6 +3,16 @@
 Entries start at 1.14.0. Earlier versions are described in their tagged
 commit messages (`git log --oneline`).
 
+## 1.16.0
+
+- New rule `md.drift` (warn, OFF until a site turns it on). It finds the traces
+  a one sided edit leaves between a page and its markdown rendition: the same
+  word with accents on one side only, a percentage one side has and the other
+  does not, and page words a converter ran together. Options: `checks`,
+  `exempt`, `ignore`. It never compares sentences. A site that does not enable
+  it behaves as on 1.15.1. Findings are warnings; a broken `ignore` pattern, an
+  unusable option or no page inspected is an error, as for every rule. Fixtures cover both directions.
+
 ## 1.15.1
 
 - `redirects.targets_exist` reads every static, unconditional `200` rewrite,

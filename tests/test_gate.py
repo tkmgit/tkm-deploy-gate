@@ -314,6 +314,110 @@ class TestMdFactParity(TreeCase):
         self.assertTrue(any("900" in d for d in details), details)
 
 
+class TestMdDrift(TreeCase):
+    """The traces of a one sided edit, each first seen on a live site."""
+
+    def _on(self, extra=""):
+        trees._edit(self.root, "gate.toml", '[rules."pages.count"]',
+                    '[rules."md.drift"]\nenabled = true\n' + extra +
+                    '\n[rules."pages.count"]')
+
+    def _page(self, text):
+        trees._edit(self.root, "pricing/index.html", "Full 900 EUR.",
+                    "Full 900 EUR. " + text)
+
+    def _md(self, text):
+        trees._edit(self.root, "md/pricing.md", "- Full: 900 EUR",
+                    "- Full: 900 EUR\n- " + text)
+
+    def _details(self):
+        report, _ = run(self.config)
+        self.assertNotIn("engine.rule_crashed", {f.rule for f in report.errors})
+        return [f.detail for f in report.warnings if f.rule == "md.drift"]
+
+    def test_off_by_default(self):
+        self._page("La compresi\u00f3n."); self._md("La compresion.")
+        self.assertEqual([], self._details())
+
+    def test_an_accent_on_one_side_only_is_a_finding(self):
+        self._on()
+        self._page("La compresi\u00f3n."); self._md("La compresion.")
+        self.assertTrue(any("compresion" in d for d in self._details()))
+
+    def test_the_same_spelling_passes(self):
+        self._on()
+        self._page("La compresi\u00f3n."); self._md("La compresi\u00f3n.")
+        self.assertEqual([], self._details())
+
+    def test_a_slug_and_an_address_are_not_words(self):
+        self._on()
+        self._page("Vjen\u010danje.")
+        self._md("Vjen\u010danje: /hr/fotograf-vjencanje/ https://example.com/vjencanje/")
+        self.assertEqual([], self._details())
+
+    def test_turkish_capitals_are_not_a_drift(self):
+        self._on()
+        self._page("<b>\u0130\u015eLER\u0130M\u0130Z</b> ILIK"); self._md("\u0130\u015flerimiz, \u0131l\u0131k")
+        self.assertEqual([], self._details())
+
+    def test_a_percentage_the_rendition_drops_is_a_finding(self):
+        self._on()
+        self._page("Rezervasyonda %50.")
+        self.assertTrue(any("50%" in d for d in self._details()))
+
+    def test_a_percentage_only_the_rendition_has_is_a_finding(self):
+        self._on()
+        self._md("50% at booking.")
+        self.assertTrue(any("50%" in d for d in self._details()))
+
+    def test_either_way_of_writing_a_percentage_passes(self):
+        self._on()
+        self._page("Rezervasyonda %50, 2026 %21."); self._md("50% at booking, 21 % IVA")
+        self.assertEqual([], self._details())
+
+    def test_an_encoded_space_in_an_address_is_not_a_percentage(self):
+        self._on()
+        self._page("https://example.com/a%20b.pdf")
+        self.assertEqual([], self._details())
+
+    def test_words_run_together_are_a_finding(self):
+        self._on()
+        self._page("<a href='/'>jornada completa</a><a href='/'>o reservar</a>")
+        self._md("jornada completao reservar")
+        self.assertTrue(any("completao" in d for d in self._details()))
+
+    def test_a_real_word_equal_to_two_others_passes(self):
+        self._on()
+        self._page("Lo normal es <b>eso</b>."); self._md("Datos normales.")
+        self.assertEqual([], self._details())
+
+    def test_a_misspelled_meta_does_not_hide_a_misspelled_rendition(self):
+        self._on()
+        trees._edit(self.root, "pricing/index.html", "</head>",
+                    '<meta property="og:description" content="Malasana"></head>')
+        self._page("Malasa\u00f1a."); self._md("Malasana.")
+        self.assertTrue(any("malasana" in d for d in self._details()))
+
+    def test_an_exempt_page_passes(self):
+        self._on('exempt = ["pricing/*"]\n')
+        self._page("Rezervasyonda %50.")
+        self.assertEqual([], self._details())
+
+    def test_an_option_that_is_not_a_list_is_a_finding(self):
+        self._on('ignore = "x."\n')
+        report, _ = run(self.config)
+        self.assertTrue(any("must be a list" in f.detail for f in report.warnings))
+
+    def test_an_ignored_item_passes(self):
+        self._on('ignore = ["^50%$"]\n')
+        self._page("Rezervasyonda %50.")
+        self.assertEqual([], self._details())
+
+    def test_an_unknown_check_name_is_a_finding(self):
+        self._on('checks = ["acents"]\n')
+        self.assertTrue(any("acents" in d for d in self._details()))
+
+
 class TestForbiddenSameAs(TreeCase):
     def test_an_org_with_no_sameas_still_counts_as_inspected(self):
         # Three of six portfolio sites publish organisations that are simply

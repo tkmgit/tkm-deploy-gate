@@ -18,6 +18,7 @@ import html
 import json
 import re
 import tomllib
+import unicodedata
 import urllib.parse
 from html.parser import HTMLParser
 
@@ -1271,3 +1272,137 @@ def md_fact_parity(ctx: Ctx) -> None:
             ctx.fail("%s offers %r to a visitor and %s drops it. A rendition "
                      "may condense, but not withhold a %s the page gives away."
                      % (path, atom, rel, kind))
+
+
+# ------------------------------------------------------------------ md drift
+RE_PERCENT = re.compile(r"%(\d+(?:[.,]\d+)?)|(?<![\d.,%])(\d+(?:[.,]\d+)?)\s?%(?!\d)")
+RE_WORD = re.compile(r"[^\W\d_]+")
+RE_MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+RE_URLISH = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+|(?<![\w<])/[\w./#-]{2,}")
+RE_FENCE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+DRIFT_CHECKS = ("accents", "percents", "joined")
+RE_SEAM = re.compile(r"([^\W\d_]{3,})(?:\s*<[^>]+>)+\s*([^\W\d_]+)")
+
+
+def _plain_letters(s: str) -> str:
+    """Accents removed from a lower case word. Turkish dotless i folds to i."""
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(c for c in s if unicodedata.category(c) != "Mn")
+    return s.replace("\u0131", "i")
+
+
+def _md_text(body: str) -> str:
+    """The words of a rendition, without link targets, addresses and code."""
+    body = re.sub(r"\A---.*?^---", "", body, flags=re.S | re.M)
+    body = RE_MD_LINK.sub(r" \1 ", RE_FENCE.sub(" ", body))
+    return html.unescape(re.sub(r"[*_#>|`]", " ", RE_URLISH.sub(" ", body)))
+
+
+def _percents(text: str) -> set[str]:
+    # Addresses first: %20 in a printed URL is not twenty percent.
+    return {(a or b).replace(",", ".")
+            for a, b in RE_PERCENT.findall(RE_URLISH.sub(" ", text))}
+
+
+def _words(text: str) -> list[str]:
+    """Words, lower case. A word in capitals is left out: lowering it needs the
+    language (Turkish I is not i), and a wrong guess reads as a drift."""
+    return [w.replace("\u0130", "i").lower() for w in RE_WORD.findall(text)
+            if len(w) == 1 or not w.isupper()]
+
+
+@rule("md.drift")
+def md_drift(ctx: Ctx) -> None:
+    """A page and its rendition moved apart after they were written.
+
+    md.fact_parity asks about prices and contact details. This asks about the
+    traces a one sided edit leaves, each of them found on a live site:
+
+      accents    the same word, spelled with accents on one side only. A
+                 spelling fix reached the page and not the rendition, or
+                 damaged one of the two.
+      percents   a percentage inside main that the rendition drops, or one the
+                 rendition states and the page does not. A payment term went
+                 missing from three translated renditions this way.
+      joined     two neighbouring page words run together in the rendition,
+                 which is what a converter does to adjacent inline elements.
+                 Only words a tag separates are paired, so a real word that
+                 happens to equal two others is not reported.
+
+    It never compares sentences. A rendition is a condensation. It does not see
+    an accent in a word of four letters or fewer (que, como), a word misspelled
+    on both sides, or a sentence only one side has: silence is not proof.
+    """
+    for name in ("checks", "ignore", "exempt"):
+        if not isinstance(ctx.opt(name, []), list):
+            ctx.fail("md.drift: %s must be a list." % name)
+            return
+    checks = ctx.opt("checks", list(DRIFT_CHECKS))
+    unknown = [c for c in checks if c not in DRIFT_CHECKS]
+    if unknown:
+        ctx.fail("md.drift has no check named %s. Known: %s."
+                 % (", ".join(map(repr, unknown)), ", ".join(DRIFT_CHECKS)))
+        return
+    exempt = ctx.opt("exempt", [])
+    ignore = [re.compile(str(p)) for p in ctx.opt("ignore", [])]
+
+    def report(path, rel, what, items):
+        items = [i for i in items if not any(rx.search(i) for rx in ignore)]
+        if items:
+            more = " and %d more" % (len(items) - 5) if len(items) > 5 else ""
+            ctx.fail("%s and %s: %s: %s%s"
+                     % (path, rel, what, ", ".join(items[:5]), more))
+
+    for path, src in ctx.site.pages.items():
+        if any(fnmatch.fnmatch(path, pat) for pat in exempt):
+            continue
+        m = re.search(r'<link[^>]*rel="alternate"[^>]*type="text/markdown"[^>]*'
+                      r'href="([^"]+)"', src)
+        if not m:
+            continue
+        rel = re.sub(r"^https?://[^/]+/", "", m.group(1)).lstrip("/")
+        md = ctx.site.root / rel
+        if not md.is_file():
+            continue                     # md.alternate_link owns that finding
+        try:
+            body = md.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        ctx.seen()
+        text = _md_text(body)
+        shown = _visible(re.sub(r"<head\b.*?</head>", " ", src, flags=re.S | re.I))
+        main = re.search(r"<main[^>]*>(.*?)</main>", src, re.S | re.I)
+        # Attributes count as said by the page: alt text and meta description
+        # are both quoted by renditions.
+        said = shown + " " + html.unescape(" ".join(
+            re.findall(r'(?:alt|content|title|aria-label)="([^"]*)"', src)))
+        page_set = set(_words(RE_URLISH.sub(" ", said)))
+        md_words = list(dict.fromkeys(_words(text)))
+
+        if "accents" in checks:
+            # Text a visitor reads decides first. A misspelled meta description
+            # once agreed with a misspelled rendition and hid it.
+            shown_set = set(_words(RE_URLISH.sub(" ", shown)))
+            forms: dict[str, set[str]] = {}
+            for w in page_set - shown_set:
+                forms.setdefault(_plain_letters(w), set()).add(w)
+            right = {}
+            for w in shown_set:
+                right.setdefault(_plain_letters(w), set()).add(w)
+            forms.update(right)
+            report(path, rel, "same word, different accents (md / page)",
+                   ["%s / %s" % (w, sorted(forms[_plain_letters(w)])[0])
+                    for w in md_words
+                    if len(w) > 4 and w not in forms.get(_plain_letters(w), {w})])
+        if "percents" in checks and main:
+            in_main, in_md = _percents(_visible(main.group(1))), _percents(text)
+            report(path, rel, "percentage on the page, missing from the md",
+                   ["%s%%" % p for p in sorted(in_main - in_md)])
+            report(path, rel, "percentage in the md, not on the page",
+                   ["%s%%" % p for p in sorted(in_md - _percents(said))])
+        if "joined" in checks:
+            pairs = {(a + b).lower(): "%s %s" % (a, b) for a, b in
+                     RE_SEAM.findall(html.unescape(RE_MARKUP.sub(" ", src)))}
+            report(path, rel, "words run together",
+                   ["%s (%s)" % (w, pairs[w]) for w in md_words
+                    if w not in page_set and w in pairs])

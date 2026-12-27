@@ -171,6 +171,13 @@ produced 138 warnings across four sites without a single defect among them.
 
 Ships as a warning and OFF.
 
+`md.drift` looks for what a one sided edit leaves behind: the same word with
+accents on one side only, a percentage only one side has, and page words a
+converter ran together. It never compares sentences, and it does not see words
+of four letters or fewer. `ignore` takes anchored patterns for findings known to
+be right, such as `^donde / dónde$`. Turn it on only at zero findings, so that
+any warning is news. Ships as a warning and OFF.
+
 ## Repository files in the published tree
 
 `publish.no_repo_files` refuses any file in the published tree that belongs to

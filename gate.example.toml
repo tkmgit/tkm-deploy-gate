@@ -178,3 +178,13 @@ required_in_rendition = []             # ["email", "price", "phone"]. Facts the
                                        # page offers INSIDE ITS MAIN LANDMARK
                                        # that the rendition may not drop. The
                                        # footer is chrome and is not read.
+
+# What a one sided edit leaves behind between a page and its rendition. Never
+# compares sentences. Findings warn; a broken ignore pattern, or no page with a
+# rendition, is an error.
+[rules."md.drift"]                     # default: warn, OFF
+enabled = false
+checks = ["accents", "percents", "joined"]
+exempt = []                            # page path globs
+ignore = []                            # regexes for single findings known to be
+                                       # right, matched against the item text
